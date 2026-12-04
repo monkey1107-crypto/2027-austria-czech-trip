@@ -1,0 +1,78 @@
+name: 檢查並發布網頁
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 檢查網頁結構與隱私
+        shell: python
+        run: |
+          import json, re, sys
+          from html.parser import HTMLParser
+          problems = []
+          page = open('index.html', encoding='utf-8').read()
+          if len(page) < 2000:
+              problems.append('index.html 是空的或太短')
+          # 結構：必要元件都在、加密資料可解析
+          for need in ('<html', '</html>', 'id="lock"', 'id="blob"'):
+              if need not in page:
+                  problems.append(f'index.html 缺少 {need}')
+          m = re.search(r'<script id="blob" type="application/json">(.*?)</script>', page, re.S)
+          try:
+              blob = json.loads(m.group(1))
+              assert set(blob) == {'s', 'i', 'c', 'n'} and len(blob['c']) > 1000
+          except Exception as e:
+              problems.append(f'加密資料格式不對：{e!r}')
+          class P(HTMLParser):
+              def __init__(s): super().__init__(); s.stack = []
+              def handle_starttag(s, t, a):
+                  if t in ('html', 'head', 'body', 'main', 'section', 'form', 'script', 'style'): s.stack.append(t)
+              def handle_endtag(s, t):
+                  if t in ('html', 'head', 'body', 'main', 'section', 'form', 'script', 'style'):
+                      if not s.stack or s.stack.pop() != t: problems.append(f'標籤 </{t}> 對不上')
+          p = P(); p.feed(page); p.close()
+          if p.stack: problems.append(f'未關閉的標籤：{p.stack}')
+          # 隱私：公開檔案不得有手機號碼、Email；index.html 不得有未加密的行程內容
+          for f in ('index.html', 'README.md'):
+              t = open(f, encoding='utf-8').read()
+              for name, pat in (('手機號碼', r'09\d{2}[-\s]?\d{3}[-\s]?\d{3}'), ('Email', r'[\w.+-]+@[\w-]+\.[\w.]+')):
+                  for hit in re.findall(pat, t):
+                      problems.append(f'{f} 含{name}：{hit}')
+          for plain in ('團費', '熊布朗', '88,900', '行程'):
+              if plain in page:
+                  problems.append(f'index.html 出現未加密內容「{plain}」')
+          if problems:
+              print('檢查未通過，不發布：'); [print(' -', x) for x in problems]; sys.exit(1)
+          print('檢查通過')
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: 只打包要公開的檔案
+        run: mkdir _site && cp index.html _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
