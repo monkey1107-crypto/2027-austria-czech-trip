@@ -48,7 +48,7 @@ jobs:
           p = P(); p.feed(page); p.close()
           if p.stack: problems.append(f'未關閉的標籤：{p.stack}')
           # 隱私：公開檔案不得有手機號碼、Email；index.html 不得有未加密的行程內容
-          for f in ('index.html', 'README.md'):
+          for f in ('index.html', 'README.md', 'sw.js'):
               t = open(f, encoding='utf-8').read()
               for name, pat in (('手機號碼', r'09\d{2}[-\s]?\d{3}[-\s]?\d{3}'), ('Email', r'[\w.+-]+@[\w-]+\.[\w.]+')):
                   for hit in re.findall(pat, t):
@@ -56,6 +56,28 @@ jobs:
           for plain in ('團費', '熊布朗', '88,900', '行程'):
               if plain in page:
                   problems.append(f'index.html 出現未加密內容「{plain}」')
+          # 拆檔（2026-12-07）：圖片各自加密成 a/*.bin，sw.js 讓手機留一份網頁。只准這些檔案公開。
+          import os, glob
+          allowed = {'index.html', 'README.md', 'sw.js'}
+          for root, dirs, files in os.walk('.'):
+              dirs[:] = [d for d in dirs if d not in ('.git', '.github')]
+              for fn in files:
+                  rel = os.path.relpath(os.path.join(root, fn)).replace(os.sep, '/')
+                  if rel not in allowed and not re.fullmatch(r'a/[0-9a-f]{20}\.bin', rel):
+                      problems.append(f'不該公開的檔案：{rel}')
+          if not os.path.exists('sw.js') or os.path.getsize('sw.js') > 8000:
+              problems.append('sw.js 不見了或太大')
+          bins = glob.glob('a/*.bin')
+          for f in bins:
+              b = open(f, 'rb').read()
+              # 加密後應該是亂碼：太短、看得出是圖片、或有一長串可讀文字，都不准
+              if len(b) < 64:
+                  problems.append(f'{f} 太短')
+              elif b[12:15] == b'\xff\xd8\xff' or b[:3] == b'\xff\xd8\xff' or b'\x89PNG' in b[:20] or b'WEBP' in b[:20] or b'GIF8' in b[:20] or b'<svg' in b[:200]:
+                  problems.append(f'{f} 看起來是未加密的圖片')
+              elif re.search(rb'[ -~]{48,}', b):
+                  problems.append(f'{f} 含一長串可讀文字，可能未加密')
+          print('圖片檔', len(bins), '個')
           if problems:
               print('檢查未通過，不發布：'); [print(' -', x) for x in problems]; sys.exit(1)
           print('檢查通過')
@@ -70,7 +92,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - name: 只打包要公開的檔案
-        run: mkdir _site && cp index.html _site/
+        run: |
+          mkdir _site && cp index.html sw.js _site/
+          if [ -d a ]; then mkdir _site/a && cp a/*.bin _site/a/; fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
